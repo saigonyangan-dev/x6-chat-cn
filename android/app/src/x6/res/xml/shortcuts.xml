@@ -9,7 +9,7 @@
         android:shortcutShortLabel="@string/safe_launch_title">
         <intent
             android:action="android.intent.action.MAIN"
-            android:targetPackage="ai.x6.chat"
+            android:targetPackage="ai.x6.chat.cn"
             android:targetClass="com.psyche.kelivo.SafeLaunchActivity" />
     </shortcut>
 </shortcuts>

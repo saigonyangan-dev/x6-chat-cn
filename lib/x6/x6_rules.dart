@@ -24,7 +24,7 @@ import 'dart:typed_data';
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:path_provider/path_provider.dart';
-import 'x6_lines.dart' show X6ConfigException;
+import 'x6_lines.dart' show X6ConfigException, x6RequireSiteUrl;
 import 'x6_secret.dart';
 
 /// The rules signing key (ed25519 public key; only files it verifies are used).
@@ -43,16 +43,30 @@ final List<String> x6RulesEndpoints = x6RulesEndpointsOf(
 );
 
 /// The usable (`https`) URLs of a comma-separated rules URL list.
+/// International `x6.ai` hosts are dropped: the domestic edition never
+/// contacts them.
 List<String> x6RulesEndpointsOf(String urls) => [
   for (final u in urls.split(','))
-    if (_isHttpsUrl(u.trim())) u.trim(),
+    if (_isAllowedRulesUrl(u.trim())) u.trim(),
 ];
 
+bool _isAllowedRulesUrl(String u) {
+  if (!_isHttpsUrl(u)) return false;
+  final host = Uri.parse(u).host.toLowerCase();
+  if (host == 'x6.ai' || host.endsWith('.x6.ai')) return false;
+  if (host.contains('github.com') && u.toLowerCase().contains('kelivo')) {
+    return false;
+  }
+  return true;
+}
+
 bool _isHttpsUrl(String u) {
-  final uri = Uri.tryParse(u);
-  return uri != null &&
-      uri.scheme.toLowerCase() == 'https' &&
-      uri.host.isNotEmpty;
+  try {
+    x6RequireSiteUrl(u, '规则地址');
+    return Uri.parse(u).scheme.toLowerCase() == 'https';
+  } catch (_) {
+    return false;
+  }
 }
 
 /// Why the build's rules URLs cannot be used: given but empty after

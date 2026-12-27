@@ -1,4 +1,4 @@
-/// X6 sign-in, model sync and rules for X6 Chat (one instance per app).
+/// Domestic X6 sign-in, bootstrap, model sync and rules (one instance per app).
 library;
 
 import 'dart:async';
@@ -6,66 +6,34 @@ import 'dart:io';
 
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
-import 'package:url_launcher/url_launcher.dart';
 import 'package:uuid/uuid.dart';
 
 import '../core/providers/settings_provider.dart';
-import '../core/services/auth/oauth_callback.dart';
-import '../core/services/auth/oauth_pkce.dart';
 import 'x6_account.dart';
 import 'x6_auth.dart';
+import 'x6_captcha.dart';
 import 'x6_flags.dart';
 import 'x6_lines.dart';
 import 'x6_rules.dart';
 import 'x6_setup.dart';
 import 'x6_strings.dart';
 
-/// Opens the loopback callback ([x6OAuthPreferredPort] when free, else a
-/// random port) for one sign-in attempt.
-typedef X6CallbackOpener =
-    Future<OAuthCallback> Function(Uri redirect, String state);
-
-/// The default [X6CallbackOpener]: the loopback listener on [redirect]'s port,
-/// or on a random free port when that one is taken.
-Future<OAuthCallback> x6OpenLoopbackCallback(
-  Uri redirect,
-  String state, {
-  X6Line line = x6LineCn,
-}) async {
-  final authority = Uri.parse(line.harnessBase);
-  try {
-    return await openOAuthCallback(
-      authority,
-      loopbackRedirect: redirect,
-      expectedState: state,
-    );
-  } on SocketException {
-    return openOAuthCallback(
-      authority,
-      loopbackRedirect: redirect.replace(port: 0),
-      expectedState: state,
-    );
-  }
-}
-
 class X6Service extends ChangeNotifier {
   X6Service({
     X6AccountStore? store,
     X6AuthClient? client,
     X6RulesStore? rules,
-    X6CallbackOpener? openCallback,
   }) : _store = store ?? const X6SecureAccountStore(),
        _client = client ?? X6AuthClient(),
-       rules = rules ?? X6RulesStore(),
-       _openCallback = openCallback;
+       rules = rules ?? X6RulesStore();
 
   static final X6Service instance = X6Service();
 
   final X6AccountStore _store;
   final X6AuthClient _client;
   final X6RulesStore rules;
-  final X6CallbackOpener? _openCallback;
+
+  X6AuthClient get client => _client;
 
   X6Account? _account;
   X6Account? get account => _account;
@@ -80,55 +48,6 @@ class X6Service extends ChangeNotifier {
   /// What the running operation is doing (for the UI).
   String? get status => _status;
 
-  static const _oauthChannel = MethodChannel('app.oauth');
-
-  /// Android: whether a Custom Tabs browser exists for in-app sign-in. Some
-  /// phones' default browsers (vivo/iQOO) have none; sign-in then goes
-  /// through a browser the user picks.
-  static Future<bool> hasInAppBrowser() async {
-    if (kIsWeb || !Platform.isAndroid) return true;
-    try {
-      return await _oauthChannel.invokeMethod<bool>('hasInAppBrowser') ?? true;
-    } catch (_) {
-      return true;
-    }
-  }
-
-  static Future<void> _startAndroidKeepAlive() async {
-    if (kIsWeb || !Platform.isAndroid) return;
-    try {
-      await _oauthChannel.invokeMethod<bool>('startKeepAlive');
-    } catch (_) {
-      // Best effort: never block login if foreground service is unavailable.
-    }
-  }
-
-  static Future<void> _stopAndroidKeepAlive() async {
-    if (kIsWeb || !Platform.isAndroid) return;
-    try {
-      await _oauthChannel.invokeMethod<void>('stopKeepAlive');
-    } catch (_) {}
-  }
-
-  /// Opens the authorization page outside the app. Only reached when the
-  /// in-app browser could not open (or on desktop). Android shows a browser
-  /// chooser so the user can pick one that works.
-  Future<bool> _fallbackLauncher(Uri uri) async {
-    if (!kIsWeb && Platform.isAndroid) {
-      _setBusy(true, X6Strings.statusBrowserFallback);
-      try {
-        final opened = await _oauthChannel.invokeMethod<bool>(
-          'openInBrowserChooser',
-          {'url': uri.toString(), 'title': X6Strings.browserChooserTitle},
-        );
-        if (opened == true) return true;
-      } catch (_) {}
-    }
-    return launchUrl(uri, mode: LaunchMode.externalApplication);
-  }
-
-  OAuthCallback? _pendingCallback;
-  bool _cancelRequested = false;
   bool _skipped = false;
 
   /// Bumped on every sign-in and sign-out; work started under an older value
@@ -138,6 +57,9 @@ class X6Service extends ChangeNotifier {
   /// The token refresh in flight, shared by concurrent callers.
   Future<String>? _refreshing;
 
+  X6PublicSettings _publicSettings = const X6PublicSettings();
+  X6PublicSettings get publicSettings => _publicSettings;
+
   /// The user chose "not now" on the sign-in screen (this run only).
   bool get skipped => _skipped;
   void skip() {
@@ -145,13 +67,21 @@ class X6Service extends ChangeNotifier {
     notifyListeners();
   }
 
-  X6Line get line => x6LineById(_account?.lineId);
+  X6Line get line => x6LineCn;
 
-  /// Loads the stored account and the offline rules (once).
+  /// Loads the stored account (creating a device id on first launch) and
+  /// the offline rules (once).
   Future<void> load() => _loading ??= _load();
 
   Future<void> _load() async {
     _account = await _store.read();
+    if (_account == null || _account!.deviceId.isEmpty) {
+      _account = X6Account(
+        deviceId: const Uuid().v4(),
+        deviceName: await _deviceName(),
+      );
+      await _store.write(_account!);
+    }
     try {
       await rules.loadOffline();
     } catch (_) {
@@ -186,161 +116,156 @@ class X6Service extends ChangeNotifier {
     return 'X6 Chat · ${Platform.operatingSystem}';
   }
 
-  /// Cancels a running sign-in: closes the browser wait, or, when the
-  /// loopback listener is not open yet, makes the sign-in stop as soon as it
-  /// is.
-  Future<void> cancelLogin() async {
-    final cb = _pendingCallback;
-    _pendingCallback = null;
-    if (cb == null) {
-      if (_busy) _cancelRequested = true;
-      return;
+  /// Reads `/api/v1/settings/public` so the login page can adapt.
+  Future<X6PublicSettings> loadPublicSettings() async {
+    try {
+      _publicSettings = await _client.publicSettings();
+    } catch (_) {
+      // Keep the last / default settings; login still works.
     }
-    await cb.close();
+    notifyListeners();
+    return _publicSettings;
   }
 
-  /// Signs in on [selected], issues the device key, stores it on the X6
-  /// provider, then syncs the models. Returns whether the model sync worked:
-  /// a failed sync does not fail the sign-in (the key is already in place and
-  /// the account page can refresh the models). Throws [X6AuthException]
-  /// (`x6.busy` while another sign-in or sync runs) /
-  /// [OAuthCallbackException] / [TimeoutException] when the sign-in fails.
-  Future<bool> login(
+  Future<X6CaptchaChallenge> captchaChallenge() => _client.captchaChallenge();
+
+  Future<void> captchaVerify({required String key, required List<int> dots}) =>
+      _client.captchaVerify(key: key, dots: dots);
+
+  Future<int> sendSms(String phone) => _client.sendSms(phone);
+
+  /// Completes SMS login (and 2FA / bootstrap when tokens are issued).
+  Future<X6LoginOutcome> loginSms(
     SettingsProvider settings, {
-    X6Line selected = x6LineCn,
-    String? locale,
-    OAuthUrlLauncher? launcher,
-    Duration timeout = const Duration(minutes: 10),
-  }) async {
-    // Checked and taken before any await, so two taps cannot both start.
+    required String phone,
+    required String code,
+  }) => _loginThenBootstrap(
+    settings,
+    () => _client.loginSms(phone: phone, code: code),
+  );
+
+  Future<X6LoginOutcome> loginEmail(
+    SettingsProvider settings, {
+    required String email,
+    required String password,
+  }) => _loginThenBootstrap(
+    settings,
+    () => _client.loginEmail(email: email, password: password),
+  );
+
+  Future<X6LoginOutcome> login2fa(
+    SettingsProvider settings, {
+    required String tempToken,
+    required String totpCode,
+  }) => _loginThenBootstrap(
+    settings,
+    () => _client.login2fa(tempToken: tempToken, totpCode: totpCode),
+  );
+
+  Future<X6LoginOutcome> _loginThenBootstrap(
+    SettingsProvider settings,
+    Future<X6LoginOutcome> Function() login,
+  ) async {
     if (_busy) {
       throw const X6AuthException(X6Strings.busyLogin, code: 'x6.busy');
     }
     _setBusy(true, X6Strings.statusOpening);
-    _cancelRequested = false;
-    OAuthCallback? callback;
     try {
       await load();
-      final verifier = oauthRandomString(32);
-      final state = oauthRandomString(24);
-      final loopbackUri = Uri(
-        scheme: 'http',
-        host: '127.0.0.1',
-        port: x6OAuthPreferredPort,
-        path: x6OAuthCallbackPath,
-      );
-      callback = _openCallback != null
-          ? await _openCallback(loopbackUri, state)
-          : await x6OpenLoopbackCallback(loopbackUri, state, line: selected);
-      await _startAndroidKeepAlive();
-      if (_cancelRequested) {
-        throw const OAuthCallbackException(
-          'authorization cancelled',
-          cancelled: true,
-        );
-      }
-      _pendingCallback = callback;
-      final redirect = callback.redirectUri.toString();
-      var account =
-          _account ??
-          X6Account(
-            lineId: selected.id,
-            deviceId: const Uuid().v4(),
-            deviceName: await _deviceName(),
-          );
-      account = account.copyWith(lineId: selected.id);
-      final url = x6BuildAuthorizeUrl(
-        selected,
-        redirectUri: redirect,
-        codeChallenge: oauthPkceChallenge(verifier),
-        state: state,
-        deviceName: account.deviceName,
-        locale: locale,
-      );
-      _setBusy(true, X6Strings.statusBrowser(selected.label));
-      final received = await callback.authorize(
-        url,
-        timeout,
-        launcher ?? _fallbackLauncher,
-      );
-      if (received.queryParameters['state'] != state) {
-        throw const X6AuthException(X6Strings.stateMismatch);
-      }
-      final error = received.queryParameters['error'];
-      if (error != null && error.isNotEmpty) {
-        throw X6AuthException(
-          received.queryParameters['error_description'] ??
-              X6Strings.authDenied(error),
-          code: error,
-        );
-      }
-      final code = received.queryParameters['code'];
-      if (code == null || code.isEmpty) {
-        throw const X6AuthException(X6Strings.noCode);
-      }
-      _setBusy(true, X6Strings.statusToken);
-      final tokens = await _client.exchangeToken(
-        selected,
-        code: code,
-        codeVerifier: verifier,
-        redirectUri: redirect,
-        locale: locale,
-      );
-      _setBusy(true, X6Strings.statusDeviceKey);
-      final (credential, deviceId) = await _client.acquireDeviceSecret(
-        selected,
-        tokens.accessToken,
-        deviceId: account.deviceId,
-        deviceName: account.deviceName,
-        rotateDeviceId: () => const Uuid().v4(),
-        locale: locale,
-      );
-      final now = DateTime.now();
-      account = account.copyWith(
-        deviceId: deviceId,
-        accessToken: tokens.accessToken,
-        refreshToken: tokens.refreshToken,
-        accessExpiresAt: tokens.expiresIn > 0
-            ? now.add(Duration(seconds: tokens.expiresIn))
-            : null,
-        keyPrefix: credential.keyPrefix,
-        apiKeyId: credential.apiKeyId,
-        connectedAt: now,
-      );
-      // A new session: anything still running for the old one is dropped.
-      _epoch++;
-      _account = account;
-      await _store.write(account);
-      // The key goes onto the X6 provider first, so the sign-in holds even
-      // when the model sync below fails.
-      await settings.setProviderConfig(
-        x6ProviderKey,
-        x6ProviderWithKey(
-          line: selected,
-          apiKey: credential.secret,
-          existing: settings.providerConfigs[x6ProviderKey],
-        ),
-      );
-      _skipped = false;
-      _setBusy(true, X6Strings.statusSyncing);
-      try {
-        await _syncModels(settings);
-        return true;
-      } catch (_) {
-        return false;
-      }
+      final outcome = await login();
+      if (outcome.requires2fa) return outcome;
+      await _finishLogin(settings, outcome);
+      return outcome;
     } finally {
-      _pendingCallback = null;
-      _cancelRequested = false;
-      await callback?.close();
-      await _stopAndroidKeepAlive();
       _setBusy(false);
     }
   }
 
-  /// Fetches `/v1/models` with the stored key and rewrites the X6 provider
-  /// with the rules in use. Returns the model count. While a sign-in or
-  /// another sync runs it does nothing and returns the current count.
+  Future<void> _finishLogin(
+    SettingsProvider settings,
+    X6LoginOutcome outcome,
+  ) async {
+    final tokens = outcome.tokens;
+    if (tokens == null) {
+      throw const X6AuthException('X6 未返回访问令牌，请重新登录。');
+    }
+    _setBusy(true, X6Strings.statusBootstrap);
+    var account = _account!;
+    final now = DateTime.now();
+    account = account
+        .copyWith(
+          accessToken: tokens.accessToken,
+          refreshToken: tokens.refreshToken,
+          accessExpiresAt: tokens.expiresIn > 0
+              ? now.add(Duration(seconds: tokens.expiresIn))
+              : null,
+        )
+        .applyUser(outcome.user);
+    _account = account;
+    await _store.write(account);
+
+    final boot = await _bootstrapWithToken(tokens.accessToken);
+    await _applyBootstrap(settings, boot, connectedAt: now);
+  }
+
+  Future<X6Bootstrap> _bootstrapWithToken(String accessToken) async {
+    final account = _account!;
+    return _withAuthRetry(
+      (token) => _client.bootstrap(
+        accessToken: token,
+        deviceId: account.deviceId,
+        deviceName: account.deviceName,
+      ),
+      accessToken: accessToken,
+    );
+  }
+
+  Future<void> _applyBootstrap(
+    SettingsProvider settings,
+    X6Bootstrap boot, {
+    DateTime? connectedAt,
+  }) async {
+    final epoch = _epoch;
+    var account = _account!;
+    final prefix = boot.apiKey.length >= 8
+        ? boot.apiKey.substring(0, 8)
+        : boot.apiKey;
+    account = account
+        .copyWith(
+          apiKey: boot.apiKey,
+          baseUrl: boot.baseUrl,
+          apiKeyId: boot.keyId,
+          keyPrefix: prefix,
+          connectedAt: connectedAt ?? account.connectedAt ?? DateTime.now(),
+          modelsSyncedAt: boot.models.isEmpty
+              ? account.modelsSyncedAt
+              : DateTime.now(),
+        )
+        .applyUser(boot.user);
+    if (boot.deviceId != null && boot.deviceId!.isNotEmpty) {
+      account = account.copyWith(deviceId: boot.deviceId);
+    }
+    _epoch++;
+    _account = account;
+    await _store.write(account);
+
+    await settings.setProviderConfig(
+      x6ProviderKey,
+      x6ProviderWithKey(
+        apiKey: boot.apiKey,
+        baseUrl: boot.baseUrl,
+        existing: settings.providerConfigs[x6ProviderKey],
+      ),
+    );
+    _skipped = false;
+
+    if (boot.models.isNotEmpty && epoch + 1 == _epoch) {
+      await _applyCatalog(settings, boot.models, boot.baseUrl, boot.apiKey);
+    }
+    notifyListeners();
+  }
+
+  /// Fetches client models (or re-bootstraps) and rewrites the X6 provider.
   Future<int> syncModels(SettingsProvider settings) async {
     if (_busy) {
       return settings.providerConfigs[x6ProviderKey]?.models.length ?? 0;
@@ -355,22 +280,115 @@ class X6Service extends ChangeNotifier {
 
   Future<int> _syncModels(SettingsProvider settings) async {
     final epoch = _epoch;
-    final key = (settings.providerConfigs[x6ProviderKey]?.apiKey ?? '').trim();
+    await load();
+    final key = (_account?.apiKey ??
+            settings.providerConfigs[x6ProviderKey]?.apiKey ??
+            '')
+        .trim();
     if (key.isEmpty) {
       throw const X6AuthException(X6Strings.notSignedIn);
     }
-    final catalog = await _client.listModels(line, key);
-    // Signed out (or in again) while the catalog was loading: the result
-    // belongs to a session that no longer exists.
+
+    List<Map<String, Object?>> catalog = const [];
+    var baseUrl = _account?.baseUrl ??
+        settings.providerConfigs[x6ProviderKey]?.baseUrl ??
+        '';
+    var apiKey = key;
+    X6UserSnapshot? user;
+
+    try {
+      final token = await _accessToken();
+      final refreshed = await _withAuthRetry(
+        (t) => _client.clientModels(
+          accessToken: t,
+          deviceId: _account!.deviceId,
+        ),
+        accessToken: token,
+      );
+      catalog = refreshed.models;
+      if (refreshed.baseUrl.isNotEmpty) baseUrl = refreshed.baseUrl;
+      user = refreshed.user;
+    } on X6AuthException catch (e) {
+      if (e.deviceNotFound || e.status == 401 || e.code == 'INVALID_API_KEY') {
+        final boot = await _recoverBootstrap(settings);
+        catalog = boot.models;
+        baseUrl = boot.baseUrl;
+        apiKey = boot.apiKey;
+        user = boot.user;
+      } else {
+        rethrow;
+      }
+    }
+
+    if (user == null) {
+      try {
+        final boot = await _recoverBootstrap(settings);
+        if (boot.models.isNotEmpty) catalog = boot.models;
+        baseUrl = boot.baseUrl;
+        apiKey = boot.apiKey;
+        user = boot.user;
+      } catch (_) {
+        // Keep models from client/models; balance stays as last stored.
+      }
+    }
+
     if (epoch != _epoch) {
       throw const X6AuthException(X6Strings.syncAbandoned, code: 'x6.stale');
     }
     if (catalog.isEmpty) {
       throw const X6AuthException(X6Strings.emptyCatalog);
     }
+    if (baseUrl.isEmpty) {
+      throw const X6AuthException('尚未获得网关地址，请重新登录。');
+    }
+
+    await _applyCatalog(settings, catalog, baseUrl, apiKey);
+    final acct = _account;
+    if (acct != null && epoch == _epoch) {
+      _account = acct
+          .copyWith(baseUrl: baseUrl, modelsSyncedAt: DateTime.now())
+          .applyUser(user);
+      await _store.write(_account!);
+    }
+    notifyListeners();
+    return settings.providerConfigs[x6ProviderKey]?.models.length ??
+        catalog.length;
+  }
+
+  Future<X6Bootstrap> _recoverBootstrap(SettingsProvider settings) async {
+    final token = await _accessToken();
+    final boot = await _bootstrapWithToken(token);
+    await settings.setProviderConfig(
+      x6ProviderKey,
+      x6ProviderWithKey(
+        apiKey: boot.apiKey,
+        baseUrl: boot.baseUrl,
+        existing: settings.providerConfigs[x6ProviderKey],
+      ),
+    );
+    final acct = _account;
+    if (acct != null) {
+      _account = acct
+          .copyWith(
+            apiKey: boot.apiKey,
+            baseUrl: boot.baseUrl,
+            apiKeyId: boot.keyId,
+          )
+          .applyUser(boot.user);
+      await _store.write(_account!);
+    }
+    return boot;
+  }
+
+  Future<void> _applyCatalog(
+    SettingsProvider settings,
+    List<Map<String, Object?>> catalog,
+    String baseUrl,
+    String apiKey,
+  ) async {
     final cfg = x6BuildProviderConfig(
-      line: line,
-      apiKey: key,
+      apiKey: apiKey,
+      baseUrl: baseUrl,
       catalog: catalog,
       rules: rules.current,
       existing: settings.providerConfigs[x6ProviderKey],
@@ -386,19 +404,10 @@ class X6Service extends ChangeNotifier {
       final pick = x6PickDefaultModel(cfg.enabledModels.toList());
       if (pick != null) await settings.setCurrentModel(x6ProviderKey, pick);
     }
-    final acct = _account;
-    if (acct != null && epoch == _epoch) {
-      _account = acct.copyWith(modelsSyncedAt: DateTime.now());
-      await _store.write(_account!);
-    }
-    notifyListeners();
-    return cfg.models.length;
   }
 
   /// Checks for a newer signed rule set; when one is taken and the user is
-  /// signed in, re-applies it to the models (through [syncModels], so it
-  /// waits its turn behind a running sign-in or sync: the new rules then
-  /// apply on the next sync). Returns the new revision or null.
+  /// signed in, re-applies it to the models.
   Future<String?> refreshRules(SettingsProvider settings) async {
     final doc = await rules.refresh();
     notifyListeners();
@@ -433,19 +442,21 @@ class X6Service extends ChangeNotifier {
     }
   }
 
-  /// A usable harness access token. Refreshes (and rotates) it when it is
-  /// known to be expiring, or when [force] (the server said it is no longer
-  /// valid). A token without an expiry is used until the server rejects it.
+  /// A usable access token. Refreshes (and rotates) it when it is known to
+  /// be expiring, or when [force] (the server said `TOKEN_EXPIRED`).
   /// Concurrent callers share one refresh.
-  Future<String> _accessToken({bool force = false, String? locale}) async {
+  Future<String> _accessToken({bool force = false}) async {
     final acct = _account;
-    if (acct == null || !acct.connected) {
+    if (acct == null || acct.accessToken.isEmpty && acct.refreshToken.isEmpty) {
       throw const X6AuthException(X6Strings.notSignedIn);
     }
     if (!force && acct.accessUsable(DateTime.now())) return acct.accessToken;
+    if (!force && acct.accessToken.isNotEmpty && acct.accessExpiresAt == null) {
+      return acct.accessToken;
+    }
     final running = _refreshing;
     if (running != null) return running;
-    final refresh = _refresh(acct, locale);
+    final refresh = _refresh(acct);
     _refreshing = refresh;
     try {
       return await refresh;
@@ -454,24 +465,25 @@ class X6Service extends ChangeNotifier {
     }
   }
 
-  Future<String> _refresh(X6Account acct, String? locale) async {
+  Future<String> _refresh(X6Account acct) async {
     if (acct.refreshToken.isEmpty) {
       await _dropSession();
       throw const X6AuthException(
         X6Strings.sessionExpired,
-        code: 'harness.session_revoked',
+        code: 'REFRESH_TOKEN_INVALID',
+        reason: 'REFRESH_TOKEN_INVALID',
       );
     }
     final epoch = _epoch;
     final X6Tokens tokens;
     try {
-      tokens = await _client.refresh(line, acct.refreshToken, locale: locale);
+      tokens = await _client.refresh(acct.refreshToken);
     } on X6AuthException catch (e) {
       if (e.sessionRevoked && epoch == _epoch) await _dropSession();
       rethrow;
     }
     final current = _account;
-    if (epoch != _epoch || current == null || !current.connected) {
+    if (epoch != _epoch || current == null) {
       throw const X6AuthException(X6Strings.notSignedIn);
     }
     final next = current.copyWith(
@@ -488,8 +500,21 @@ class X6Service extends ChangeNotifier {
     return next.accessToken;
   }
 
-  /// The harness session is gone: forget its tokens (the device key on the
-  /// X6 provider keeps working for chat until it is revoked server-side).
+  /// Run [call]; on `TOKEN_EXPIRED` refresh once (single-flight) and retry.
+  Future<T> _withAuthRetry<T>(
+    Future<T> Function(String token) call, {
+    String? accessToken,
+  }) async {
+    final token = accessToken ?? await _accessToken();
+    try {
+      return await call(token);
+    } on X6AuthException catch (e) {
+      if (!e.tokenExpired) rethrow;
+      final next = await _accessToken(force: true);
+      return call(next);
+    }
+  }
+
   Future<void> _dropSession() async {
     final acct = _account;
     if (acct == null) return;
@@ -502,60 +527,75 @@ class X6Service extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Account balance / plan (needs the harness session). When the server says
-  /// the access token is no longer valid, refreshes it once and retries.
+  /// Account snapshot for the account page. Prefers a live models/bootstrap
+  /// refresh; falls back to the stored snapshot.
   Future<X6Wallet> wallet({String? locale}) async {
-    final deviceId = _account?.deviceId;
-    if (deviceId == null || deviceId.isEmpty) {
+    final acct = _account;
+    if (acct == null || !acct.connected) {
       throw const X6AuthException(X6Strings.notSignedIn);
     }
-    Future<X6Wallet> call(String token) => _client.wallet(
-      line,
-      token,
-      deviceId: deviceId,
-      locale: locale,
+    return X6Wallet(
+      name: acct.accountLabel,
+      availableBalance: acct.balance?.toString(),
+      currency: acct.currency,
+      pointsRemaining: acct.monthlyRemainingUsd?.toString(),
+      planName: acct.planName,
+      subscriptionActive: acct.planName != null,
     );
-    final token = await _accessToken(locale: locale);
-    try {
-      return await call(token);
-    } on X6AuthException catch (e) {
-      if (e.code != 'common.unauthenticated' && e.status != 401) rethrow;
-      return call(await _accessToken(force: true, locale: locale));
-    }
   }
 
-  /// Signs out: drops the session and the key; the X6 provider stays (with
-  /// its models) but is disabled until the next sign-in. A model sync or a
-  /// token refresh still running for this session is discarded.
-  ///
-  /// The harness API has no endpoint to revoke a device credential (the X6
-  /// core plugin's harness-client only has authorize / token / refresh /
-  /// devices/credential / wallet), so the key is only forgotten locally.
+  /// Dual logout: revoke the device key, revoke the refresh token, then
+  /// always clear local credentials even if the network calls fail.
   Future<void> logout(SettingsProvider settings) async {
     _epoch++;
     _refreshing = null;
-    await cancelLogin();
     final acct = _account;
-    if (acct != null) {
-      _account = acct.signedOut();
-      await _store.write(_account!);
+    final access = acct?.accessToken ?? '';
+    final refresh = acct?.refreshToken ?? '';
+    final deviceId = acct?.deviceId ?? '';
+    try {
+      if (access.isNotEmpty && deviceId.isNotEmpty) {
+        try {
+          await _withAuthRetry(
+            (token) => _client.clientLogout(
+              accessToken: token,
+              deviceId: deviceId,
+              revokeKey: true,
+            ),
+            accessToken: access,
+          );
+        } catch (_) {
+          // Offline / already gone: still clear locally.
+        }
+      }
+      if (refresh.isNotEmpty) {
+        try {
+          await _client.authLogout(refresh);
+        } catch (_) {}
+      }
+    } finally {
+      if (acct != null) {
+        _account = acct.signedOut();
+        await _store.write(_account!);
+      }
+      _client.cookieJar.clear();
+      final cfg = settings.providerConfigs[x6ProviderKey];
+      if (cfg != null) {
+        await settings.setProviderConfig(
+          x6ProviderKey,
+          cfg.copyWith(
+            apiKey: '',
+            apiKeys: const [],
+            multiKeyEnabled: false,
+            enabled: false,
+          ),
+        );
+      }
+      if (settings.currentModelProvider == x6ProviderKey) {
+        await settings.resetCurrentModel();
+      }
+      _skipped = false;
+      notifyListeners();
     }
-    final cfg = settings.providerConfigs[x6ProviderKey];
-    if (cfg != null) {
-      await settings.setProviderConfig(
-        x6ProviderKey,
-        cfg.copyWith(
-          apiKey: '',
-          apiKeys: const [],
-          multiKeyEnabled: false,
-          enabled: false,
-        ),
-      );
-    }
-    if (settings.currentModelProvider == x6ProviderKey) {
-      await settings.resetCurrentModel();
-    }
-    _skipped = false;
-    notifyListeners();
   }
 }

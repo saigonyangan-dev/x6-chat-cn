@@ -35,13 +35,13 @@ const _chatOnlyKeys = {'type', 'input', 'output', 'abilities', 'reasoning'};
 /// Whether [modelId] looks like a chat model (not image/embedding/audio…).
 bool x6IsChatModelId(String modelId) => !_nonChat.hasMatch(modelId);
 
-/// The X6 provider as X6 Chat stores it, with [apiKey] on [line]: the
-/// connection fields only ([existing]'s models and overrides are kept). Used
-/// right after sign-in, before (or without) a model sync.
+/// The X6 provider as X6 Chat stores it, with [apiKey] on the bootstrap
+/// [baseUrl]. Used right after sign-in, before (or without) a model sync.
 ProviderConfig x6ProviderWithKey({
-  required X6Line line,
   required String apiKey,
+  required String baseUrl,
   ProviderConfig? existing,
+  X6Line? line,
 }) =>
     (existing ??
             ProviderConfig.defaultsFor(
@@ -52,7 +52,7 @@ ProviderConfig x6ProviderWithKey({
           enabled: true,
           name: x6ProviderName,
           apiKey: apiKey,
-          baseUrl: line.dataPlaneBase,
+          baseUrl: x6RequireGatewayBaseUrl(baseUrl),
           providerType: ProviderKind.openai,
           useResponseApi: false,
           chatPath: '/chat/completions',
@@ -77,19 +77,22 @@ Map<String, dynamic> x6MergeOverride(
   };
 }
 
-/// The X6 provider config for [catalog] (raw `/v1/models` entries) on [line]
-/// with [apiKey]. [existing] keeps the user's own choices (disabled models,
-/// proxy, custom headers, and override keys the rules do not set).
+/// The X6 provider config for [catalog] (bootstrap / client models entries)
+/// with [apiKey] on [baseUrl]. [existing] keeps the user's own choices
+/// (disabled models, proxy, custom headers, and override keys the rules do
+/// not set). Model ids are kept verbatim, including vendor prefix and
+/// `-discount`.
 ProviderConfig x6BuildProviderConfig({
-  required X6Line line,
   required String apiKey,
+  required String baseUrl,
   required List<Map<String, Object?>> catalog,
   required X6RulesDoc? rules,
   ProviderConfig? existing,
+  X6Line? line,
 }) {
   final base = x6ProviderWithKey(
-    line: line,
     apiKey: apiKey,
+    baseUrl: baseUrl,
     existing: existing,
   );
   final ids = <String>[];

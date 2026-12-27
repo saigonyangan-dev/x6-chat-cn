@@ -172,7 +172,7 @@ final class KelivoFileUri {
     'com.psyche.kelivo',
     'psyche.kelivo',
     // X6 Chat's Android application id (X6 builds only).
-    if (x6Build) 'ai.x6.chat',
+    if (x6Build) 'ai.x6.chat.cn',
   };
 
   /// Windows AppData folder name (Flutter BINARY_NAME). Compared

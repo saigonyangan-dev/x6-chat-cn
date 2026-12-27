@@ -101,11 +101,15 @@ void main() {
     expect(providers['OpenAI']['apiKey'], 'sk-secret');
   });
 
-  test('x6IsX6ProviderEntry matches by id or x6.ai base URL only', () {
+  test('x6IsX6ProviderEntry matches by id, x6.ai, or domestic host', () {
     expect(x6IsX6ProviderEntry(x6ProviderKey, {}), isTrue);
     expect(x6IsX6ProviderEntry('a', {'baseUrl': 'https://x6.ai/v1'}), isTrue);
     expect(
       x6IsX6ProviderEntry('a', {'baseUrl': 'https://cn.api.x6.ai/v1'}),
+      isTrue,
+    );
+    expect(
+      x6IsX6ProviderEntry('a', {'baseUrl': 'https://x6.huibuluo.com/v1'}),
       isTrue,
     );
     expect(
@@ -114,4 +118,20 @@ void main() {
     );
     expect(x6StripProviderPayload('a', 'not json'), isNull);
   });
+
+  test('backup settings drop session secrets as well as the provider key', () {
+    final settings = <String, dynamic>{
+      'provider_configs_v1': jsonEncode({
+        x6ProviderKey: {'id': x6ProviderKey, 'apiKey': 'sk-device'},
+      }),
+      'x6chat.account.v1':
+          '{"refreshToken":"rt-secret","apiKey":"sk-device","accessToken":"at"}',
+      'x6.refresh_token': 'rt-secret',
+    };
+    x6StripBackupSecrets(settings);
+    expect(settings.containsKey('x6chat.account.v1'), isFalse);
+    expect(settings.containsKey('x6.refresh_token'), isFalse);
+    expect(jsonEncode(settings), isNot(contains('sk-device')));
+    expect(jsonEncode(settings), isNot(contains('rt-secret')));
+  }, skip: x6Build ? false : 'X6 build only');
 }

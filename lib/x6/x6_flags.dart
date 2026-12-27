@@ -12,6 +12,12 @@ const bool x6Build = bool.fromEnvironment('X6_BUILD', defaultValue: true);
 /// Product name shown in the app (launcher label is set in AndroidManifest).
 const String x6AppName = 'X6 Chat';
 
+/// Domestic client identifier sent on bootstrap (`client` field).
+const String x6ClientId = 'x6-chat-cn';
+
+/// Domestic client version reported to the site and in User-Agent.
+const String x6ClientVersion = '0.1.4';
+
 /// Provider key of the single X6 provider. Kelivo already lists `x6.ai` as a
 /// built-in preset (with its icon), so the X6 provider takes that slot.
 const String x6ProviderKey = 'x6.ai';
@@ -55,7 +61,7 @@ const bool x6DisablePhoneControl = x6Build;
 /// Settings page shows the X6 account entry.
 const bool x6AccountSettings = x6Build;
 
-/// Custom URI scheme the native OAuth completion callback uses. X6 Chat must
-/// not claim Kelivo's `psyche.kelivo://` (both can be installed); matches the
+/// Custom URI scheme. Domestic X6 Chat uses `ai.x6.chat.cn` so it can sit
+/// beside international `ai.x6.chat` and upstream Kelivo. Matches the
 /// Android manifest placeholder / BuildConfig field in app/build.gradle.kts.
-const String x6OAuthCallbackScheme = x6Build ? 'ai.x6.chat' : 'psyche.kelivo';
+const String x6OAuthCallbackScheme = x6Build ? 'ai.x6.chat.cn' : 'psyche.kelivo';

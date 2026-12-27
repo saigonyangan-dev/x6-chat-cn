@@ -6,7 +6,6 @@ import 'package:Kelivo/core/providers/settings_provider.dart';
 import 'package:Kelivo/features/provider/widgets/share_provider_sheet.dart';
 import 'package:Kelivo/x6/x6_backup.dart';
 import 'package:Kelivo/x6/x6_flags.dart';
-import 'package:Kelivo/x6/x6_lines.dart';
 import 'package:Kelivo/x6/x6_protocol.dart';
 import 'package:Kelivo/x6/x6_rules_apply.dart';
 import 'package:Kelivo/x6/x6_setup.dart';
@@ -21,8 +20,8 @@ void main() {
     List<Map<String, Object?>> catalog, {
     ProviderConfig? existing,
   }) => x6BuildProviderConfig(
-    line: x6LineCn,
     apiKey: 'k',
+    baseUrl: 'https://x6.huibuluo.com/v1',
     catalog: catalog,
     rules: null,
     existing: existing,
@@ -96,8 +95,8 @@ void main() {
 
   group('protocol for models without a recorded one', () {
     ProviderConfig x6(Map<String, dynamic> overrides) => x6ProviderWithKey(
-      line: x6LineCn,
       apiKey: 'k',
+      baseUrl: 'https://x6.huibuluo.com/v1',
     ).copyWith(models: overrides.keys.toList(), modelOverrides: overrides);
 
     test('inferred from the model id', () {
@@ -139,7 +138,7 @@ void main() {
       expect(settings.providerConfigs['OpenAI']!.enabled, isFalse);
       await settings.setProviderConfig(
         x6ProviderKey,
-        x6ProviderWithKey(line: x6LineCn, apiKey: 'k'),
+        x6ProviderWithKey(apiKey: 'k', baseUrl: 'https://x6.huibuluo.com/v1'),
       );
       expect(settings.providerConfigs[x6ProviderKey]!.enabled, isTrue);
     });
@@ -153,8 +152,8 @@ void main() {
             'OpenAI',
           ).copyWith(enabled: true, apiKey: 'sk-other').toJson(),
           x6ProviderKey: x6ProviderWithKey(
-            line: x6LineCn,
             apiKey: 'k',
+            baseUrl: 'https://x6.huibuluo.com/v1',
           ).toJson(),
         }),
       );
@@ -184,7 +183,10 @@ void main() {
     test('share code has no X6 key; other providers keep theirs', () {
       String decode(String code) =>
           utf8.decode(base64Decode(code.substring('ai-provider:v1:'.length)));
-      final x6 = x6ProviderWithKey(line: x6LineCn, apiKey: 'sk-device');
+      final x6 = x6ProviderWithKey(
+        apiKey: 'sk-device',
+        baseUrl: 'https://x6.huibuluo.com/v1',
+      );
       expect(jsonDecode(decode(encodeProviderConfig(x6)))['apiKey'], '');
       final other = ProviderConfig.defaultsFor(
         'OpenAI',
@@ -198,8 +200,8 @@ void main() {
     test('backup settings drop the X6 key (string and map forms)', () {
       final providers = {
         x6ProviderKey: x6ProviderWithKey(
-          line: x6LineCn,
           apiKey: 'sk-device',
+          baseUrl: 'https://x6.huibuluo.com/v1',
         ).toJson(),
         'OpenAI': ProviderConfig.defaultsFor(
           'OpenAI',
@@ -224,6 +226,6 @@ void main() {
   });
 
   test('OAuth completion scheme is X6 Chat\'s own', () {
-    expect(x6OAuthCallbackScheme, 'ai.x6.chat');
+    expect(x6OAuthCallbackScheme, 'ai.x6.chat.cn');
   });
 }

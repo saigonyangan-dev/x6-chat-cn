@@ -1,4 +1,4 @@
-/// Settings → X6 account: status, sign out, refresh models / rules.
+/// Settings → X6 account: identity, balance, subscription, refresh, logout.
 library;
 
 import 'package:flutter/material.dart';
@@ -6,7 +6,6 @@ import 'package:provider/provider.dart';
 
 import '../core/providers/settings_provider.dart';
 import '../shared/widgets/snackbar.dart';
-import 'x6_auth.dart';
 import 'x6_flags.dart';
 import 'x6_lines.dart';
 import 'x6_login_page.dart';
@@ -21,9 +20,6 @@ class X6AccountPage extends StatefulWidget {
 }
 
 class _X6AccountPageState extends State<X6AccountPage> {
-  X6Wallet? _wallet;
-  String? _walletError;
-  bool _walletLoading = false;
   bool _rulesChecking = false;
 
   X6Service get _service => X6Service.instance;
@@ -31,33 +27,7 @@ class _X6AccountPageState extends State<X6AccountPage> {
   @override
   void initState() {
     super.initState();
-    _service.load().then((_) {
-      if (mounted) _loadWallet();
-    });
-  }
-
-  Future<void> _loadWallet() async {
-    if (!(_service.account?.connected ?? false)) return;
-    setState(() {
-      _walletLoading = true;
-      _walletError = null;
-    });
-    try {
-      final w = await _service.wallet(
-        locale: Localizations.maybeLocaleOf(context)?.toLanguageTag(),
-      );
-      if (mounted) setState(() => _wallet = w);
-    } catch (e) {
-      if (mounted) {
-        setState(
-          () => _walletError = e is X6AuthException
-              ? e.message
-              : X6Strings.balanceUnavailable,
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _walletLoading = false);
-    }
+    _service.load();
   }
 
   Future<void> _syncModels() async {
@@ -128,7 +98,6 @@ class _X6AccountPageState extends State<X6AccountPage> {
     if (ok != true || !mounted) return;
     await _service.logout(context.read<SettingsProvider>());
     if (!mounted) return;
-    setState(() => _wallet = null);
     showAppSnackBar(
       context,
       message: X6Strings.loggedOut,
@@ -140,7 +109,7 @@ class _X6AccountPageState extends State<X6AccountPage> {
     await Navigator.of(
       context,
     ).push<bool>(MaterialPageRoute(builder: (_) => const X6LoginPage()));
-    if (mounted) _loadWallet();
+    if (mounted) setState(() {});
   }
 
   String _date(DateTime? t) {
@@ -159,9 +128,6 @@ class _X6AccountPageState extends State<X6AccountPage> {
       builder: (context, _) {
         final acct = _service.account;
         final connected = acct?.connected ?? false;
-        // The X6 provider holding a key is what makes the app usable, so it
-        // counts as signed in (and can sign out) even when the account record
-        // is missing; a connected account without a key can sign out too.
         final hasKey = X6Service.hasProvider(settings);
         final signedIn = hasKey;
         final canLogout = hasKey || connected;
@@ -170,23 +136,19 @@ class _X6AccountPageState extends State<X6AccountPage> {
         Widget row(String label, String value) => ListTile(
           dense: true,
           title: Text(label),
-          trailing: Text(
-            value,
-            style: TextStyle(color: cs.onSurface.withValues(alpha: 0.7)),
+          trailing: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 220),
+            child: Text(
+              value,
+              textAlign: TextAlign.end,
+              style: TextStyle(color: cs.onSurface.withValues(alpha: 0.7)),
+            ),
           ),
         );
         String balance() {
-          if (_walletLoading) return X6Strings.loading;
-          if (_walletError != null) return _walletError!;
-          final w = _wallet;
-          if (w == null) return '—';
-          final parts = [
-            if (w.availableBalance != null)
-              '${w.availableBalance}${w.currency == null ? '' : ' ${w.currency}'}',
-            if (w.subscriptionActive && w.pointsRemaining != null)
-              X6Strings.points(w.pointsRemaining!),
-          ];
-          return parts.isEmpty ? '—' : parts.join(' · ');
+          if (acct?.balance == null) return '—';
+          final currency = acct!.currency;
+          return '${acct.balance}${currency == null ? '' : ' $currency'}';
         }
 
         return Scaffold(
@@ -199,12 +161,22 @@ class _X6AccountPageState extends State<X6AccountPage> {
                 signedIn ? X6Strings.signedIn : X6Strings.signedOut,
               ),
               if (signedIn) ...[
-                row(X6Strings.line, _service.line.label),
-                if (_wallet?.name != null)
-                  row(X6Strings.account, _wallet!.name!),
-                if (_wallet?.planName != null)
-                  row(X6Strings.plan, _wallet!.planName!),
+                if (acct?.accountLabel != null)
+                  row(X6Strings.account, acct!.accountLabel!),
                 row(X6Strings.balance, balance()),
+                if (acct?.planName != null) row(X6Strings.plan, acct!.planName!),
+                if (acct?.monthlyRemainingUsd != null)
+                  row(
+                    X6Strings.remaining(
+                      '${acct!.monthlyRemainingUsd} ${acct.currency ?? 'USD'}',
+                    ),
+                    '',
+                  ),
+                if (acct?.subscriptionExpiresAt != null)
+                  row(
+                    X6Strings.subscriptionExpires,
+                    _date(acct!.subscriptionExpiresAt),
+                  ),
                 row(
                   X6Strings.deviceKey,
                   acct?.keyPrefix == null

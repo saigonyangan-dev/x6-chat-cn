@@ -6,7 +6,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:Kelivo/core/models/model_spec.dart';
-import 'package:Kelivo/x6/x6_lines.dart';
 import 'package:Kelivo/x6/x6_rules.dart';
 import 'package:Kelivo/x6/x6_rules_apply.dart';
 import 'package:Kelivo/x6/x6_setup.dart';
@@ -65,8 +64,8 @@ void main() {
     // ignore: avoid_print
     print('protocols: $counts');
     final cfg = x6BuildProviderConfig(
-      line: x6LineCn,
       apiKey: 'k',
+      baseUrl: 'https://x6.huibuluo.com/v1',
       catalog: catalog,
       rules: doc,
     );

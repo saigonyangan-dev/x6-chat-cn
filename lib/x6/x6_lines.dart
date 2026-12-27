@@ -1,17 +1,11 @@
-/// X6 lines (regions), as the X6 core plugin configures them
-/// (`@x6_ai/dsh-plugin-x6-core` host config: `lines`).
+/// Domestic X6 site configuration.
+///
+/// Production talks to `https://x6.huibuluo.com`. Staging / local builds
+/// override the origin with `--dart-define=X6_CN_SITE_URL=...`. The model
+/// gateway `base_url` is never derived here: it comes from bootstrap.
 library;
 
-import 'x6_secret.dart';
-
-// Real origins are not in the source: the release build passes them with
-// --dart-define-from-file (a private file kept outside the repository).
-// Without them the app points at placeholder hosts and cannot sign in.
-// Release values are sealed (see x6_secret.dart) and revealed on first use.
-
-/// A build-time X6 address that cannot be used: missing or unreadable (the
-/// sealed value did not decrypt) or not `https`. The message names which
-/// address and why, never the value itself.
+/// A build-time or bootstrap X6 address that cannot be used.
 class X6ConfigException implements Exception {
   const X6ConfigException(this.message);
 
@@ -21,88 +15,76 @@ class X6ConfigException implements Exception {
   String toString() => 'X6ConfigException: $message';
 }
 
-/// [value] (an already revealed origin or URL) when it is a usable X6
-/// address: non-empty, `https`, with a host. Throws [X6ConfigException]
-/// otherwise. X6 traffic carries the device key, so plain `http` is refused
-/// here (the app's cleartext policy stays as it is for local models / MCP).
-String x6RequireHttps(String value, String what) {
-  final v = value.trim();
-  if (v.isEmpty) {
-    throw X6ConfigException('X6 $what不可用：构建配置缺失或解密失败，请安装官方版本。');
-  }
-  final uri = Uri.tryParse(v);
-  if (uri == null || uri.scheme.toLowerCase() != 'https' || uri.host.isEmpty) {
-    throw X6ConfigException('X6 $what必须是 https 地址，已拒绝使用。');
-  }
-  return v;
+/// Default production origin of the domestic site.
+const String x6CnDefaultSiteUrl = 'https://x6.huibuluo.com';
+
+/// Build-time site origin (`--dart-define=X6_CN_SITE_URL=...`).
+const String x6CnSiteUrlDefine = String.fromEnvironment(
+  'X6_CN_SITE_URL',
+  defaultValue: x6CnDefaultSiteUrl,
+);
+
+/// Whether [host] is a loopback name allowed to use plain `http` in tests.
+bool x6IsLoopbackHost(String host) {
+  final h = host.toLowerCase();
+  return h == '127.0.0.1' || h == 'localhost';
 }
 
+/// [value] when it is a usable domestic site or gateway URL: non-empty,
+/// `https` with a host, or `http` on `127.0.0.1` / `localhost` for local
+/// tests. Trailing slashes are stripped. Throws [X6ConfigException]
+/// otherwise. The message names which address and why, never a secret.
+String x6RequireSiteUrl(String value, String what) {
+  final v = value.trim();
+  if (v.isEmpty) {
+    throw X6ConfigException('X6 $what不可用：地址为空。');
+  }
+  final uri = Uri.tryParse(v);
+  if (uri == null || uri.host.isEmpty) {
+    throw X6ConfigException('X6 $what必须是 https 地址，已拒绝使用。');
+  }
+  final scheme = uri.scheme.toLowerCase();
+  final host = uri.host.toLowerCase();
+  if (scheme == 'https') {
+    return _trim(v);
+  }
+  if (scheme == 'http' && x6IsLoopbackHost(host)) {
+    return _trim(v);
+  }
+  throw X6ConfigException('X6 $what必须是 https 地址，已拒绝使用。');
+}
+
+/// Alias kept for call sites that still say "https".
+String x6RequireHttps(String value, String what) => x6RequireSiteUrl(value, what);
+
+/// The bootstrap `base_url` after the same scheme rules as the site origin.
+String x6RequireGatewayBaseUrl(String value) =>
+    x6RequireSiteUrl(value, '网关地址');
+
+/// Domestic site origin (no trailing slash).
+String x6CnSiteOrigin([String? override]) =>
+    x6RequireSiteUrl(override ?? x6CnSiteUrlDefine, '站点地址');
+
+/// `{site}/api/v1`.
+String x6CnApiBase([String? site]) => '${x6CnSiteOrigin(site)}/api/v1';
+
+String _trim(String s) => s.replaceFirst(RegExp(r'/+$'), '');
+
+/// Compatibility shim: the domestic edition has a single site, not a
+/// 国内/全球 line picker. [origin] is the site, not the model gateway.
 class X6Line {
-  const X6Line({
-    required this.id,
-    required this.label,
-    required this._origin,
-    required this._harnessOrigin,
-  });
+  const X6Line({this.id = 'cn', this.label = '国内'});
 
   final String id;
   final String label;
 
-  /// Data plane origin (`{origin}/v1` is the OpenAI/Anthropic compatible API).
-  /// Throws [X6ConfigException] when it is empty (decryption failed) or not
-  /// https.
-  String get origin => x6RequireHttps(x6Reveal(_origin), '服务地址');
-  final String _origin;
-
-  /// Harness API origin (`{harnessOrigin}/harness/v1` holds OAuth + devices).
-  /// Throws [X6ConfigException] like [origin].
-  String get harnessOrigin =>
-      x6RequireHttps(x6Reveal(_harnessOrigin), '登录服务地址');
-  final String _harnessOrigin;
-
-  /// `{harnessOrigin}/harness/v1`.
-  String get harnessBase => '${_trim(harnessOrigin)}/harness/v1';
-
-  /// `{origin}/v1`, the base URL every protocol uses in Kelivo (its Claude
-  /// client appends `/messages`, its OpenAI client `/responses` or
-  /// `/chat/completions`).
-  String get dataPlaneBase => '${_trim(origin)}/v1';
-
-  static String _trim(String s) => s.replaceFirst(RegExp(r'/+$'), '');
+  /// Domestic site origin. Throws [X6ConfigException] when unusable.
+  String get origin => x6CnSiteOrigin();
 }
 
-const x6LineCn = X6Line(
-  id: 'cn',
-  label: '国内',
-  origin: String.fromEnvironment(
-    'X6_CN_ORIGIN',
-    defaultValue: 'https://api.cn.example.invalid',
-  ),
-  harnessOrigin: String.fromEnvironment(
-    'X6_CN_HARNESS',
-    defaultValue: 'https://harness.cn.example.invalid',
-  ),
-);
+const x6LineCn = X6Line();
 
-const x6LineGlobal = X6Line(
-  id: 'global',
-  label: '全球',
-  origin: String.fromEnvironment(
-    'X6_GLOBAL_ORIGIN',
-    defaultValue: 'https://api.global.example.invalid',
-  ),
-  harnessOrigin: String.fromEnvironment(
-    'X6_GLOBAL_HARNESS',
-    defaultValue: 'https://harness.global.example.invalid',
-  ),
-);
+const x6Lines = [x6LineCn];
 
-const x6Lines = [x6LineCn, x6LineGlobal];
-
-/// The line for [id]; the plugin's legacy `default` id is `cn`; unknown → cn.
-X6Line x6LineById(String? id) {
-  for (final l in x6Lines) {
-    if (l.id == id) return l;
-  }
-  return x6LineCn;
-}
+/// Always the domestic site; [id] is ignored.
+X6Line x6LineById(String? id) => x6LineCn;

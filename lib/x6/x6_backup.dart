@@ -1,4 +1,5 @@
-/// Keeps the X6 device key out of Kelivo backups and provider share codes.
+/// Keeps the X6 device key and session tokens out of Kelivo backups and
+/// provider share codes.
 ///
 /// The key is issued per device by the X6 sign-in; a backup restored or a
 /// share code imported elsewhere must sign in again instead of carrying it.
@@ -12,12 +13,34 @@ import 'x6_lines.dart';
 /// Kelivo's settings key for the provider map (`SettingsProvider`).
 const x6ProviderConfigsSettingsKey = 'provider_configs_v1';
 
-/// Removes every X6 provider's API key(s) from an exported settings map, in
-/// place. [settings] holds `provider_configs_v1` either as the JSON string
-/// stored in preferences or as an already decoded map. No-op unless
-/// [x6Build].
+/// Settings keys that must never travel in a backup.
+const x6SecretSettingsKeys = {
+  'x6chat.account.v1',
+  'x6.refresh_token',
+  'x6.access_token',
+  'x6.api_key',
+  'x6.device_id',
+};
+
+/// Removes every X6 provider's API key(s) and any stored session secrets
+/// from an exported settings map, in place. [settings] holds
+/// `provider_configs_v1` either as the JSON string stored in preferences or
+/// as an already decoded map. No-op unless [x6Build].
 void x6StripBackupSecrets(Map<String, dynamic> settings) {
   if (!x6Build) return;
+  for (final key in x6SecretSettingsKeys) {
+    settings.remove(key);
+  }
+  // Drop leftover token-looking fields if a future backup includes them.
+  for (final key in settings.keys.toList()) {
+    final lower = key.toLowerCase();
+    if (lower.contains('refresh_token') ||
+        lower.contains('access_token') ||
+        lower == 'api_key' ||
+        lower.endsWith('.api_key')) {
+      settings.remove(key);
+    }
+  }
   final raw = settings[x6ProviderConfigsSettingsKey];
   if (raw is String) {
     Object? decoded;
@@ -53,8 +76,8 @@ void _clearKeys(Map<dynamic, dynamic> cfg) {
 }
 
 /// Whether the provider [key] / [cfg] (a `ProviderConfig` JSON map) is an X6
-/// provider whose key must not travel: the X6 provider id, or a base URL on
-/// `x6.ai` or on one of the build's X6 line hosts.
+/// provider whose key must not travel: the X6 provider id, a base URL on
+/// `x6.ai`, or a domestic site / gateway host (`huibuluo.com`).
 bool x6IsX6ProviderEntry(Object? key, Map<dynamic, dynamic> cfg) {
   if (key == x6ProviderKey || cfg['id'] == x6ProviderKey) return true;
   final base = cfg['baseUrl'];
@@ -62,20 +85,17 @@ bool x6IsX6ProviderEntry(Object? key, Map<dynamic, dynamic> cfg) {
   final host = (Uri.tryParse(base.trim())?.host ?? '').toLowerCase();
   if (host == 'x6.ai' || host.endsWith('.x6.ai')) return true;
   if (base.toLowerCase().contains('x6.ai')) return true;
+  if (host == 'huibuluo.com' || host.endsWith('.huibuluo.com')) return true;
   return host.isNotEmpty && _lineHosts().contains(host);
 }
 
 Set<String> _lineHosts() {
   final hosts = <String>{};
-  for (final line in x6Lines) {
-    for (final origin in [() => line.origin, () => line.harnessOrigin]) {
-      try {
-        final h = Uri.parse(origin()).host.toLowerCase();
-        if (h.isNotEmpty) hosts.add(h);
-      } catch (_) {
-        // An unusable build address matches nothing.
-      }
-    }
+  try {
+    final h = Uri.parse(x6CnSiteOrigin()).host.toLowerCase();
+    if (h.isNotEmpty) hosts.add(h);
+  } catch (_) {
+    // An unusable build address matches nothing.
   }
   return hosts;
 }

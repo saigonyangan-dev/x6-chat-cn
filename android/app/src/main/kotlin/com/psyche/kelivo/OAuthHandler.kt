@@ -21,7 +21,7 @@ import java.lang.ref.WeakReference
 
 internal object OAuthHandler {
     private const val CHANNEL_NAME = "app.oauth"
-    // X6 Chat: ai.x6.chat in X6 builds, psyche.kelivo upstream (app/build.gradle.kts).
+    // X6 Chat CN: ai.x6.chat.cn in X6 builds, psyche.kelivo upstream (app/build.gradle.kts).
     private const val CALLBACK_SCHEME = BuildConfig.OAUTH_CALLBACK_SCHEME
     private const val CALLBACK_HOST = "mcp-oauth-callback"
     private const val BROWSER_BIND_TIMEOUT_MS = 1000L

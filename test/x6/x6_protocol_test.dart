@@ -1,7 +1,6 @@
 import 'package:Kelivo/core/providers/settings_provider.dart';
 import 'package:Kelivo/core/utils/provider_url.dart';
 import 'package:Kelivo/x6/x6_flags.dart';
-import 'package:Kelivo/x6/x6_lines.dart';
 import 'package:Kelivo/x6/x6_setup.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -15,8 +14,8 @@ void main() {
   ];
 
   ProviderConfig build({ProviderConfig? existing}) => x6BuildProviderConfig(
-    line: x6LineCn,
     apiKey: 'test-key',
+    baseUrl: 'https://x6.huibuluo.com/v1',
     catalog: catalog,
     rules: null,
     existing: existing,
@@ -27,7 +26,7 @@ void main() {
     expect(cfg.id, x6ProviderKey);
     expect(cfg.name, x6ProviderName);
     expect(cfg.enabled, isTrue);
-    expect(cfg.baseUrl, 'https://api.cn.example.invalid/v1');
+    expect(cfg.baseUrl, 'https://x6.huibuluo.com/v1');
     expect(cfg.providerType, ProviderKind.openai);
     expect(cfg.models, [
       'claude-fable-5-2',
@@ -47,28 +46,28 @@ void main() {
     final cfg = build();
     final claude = cfg.forModelProtocol('claude-fable-5-2');
     expect(claude.providerType, ProviderKind.claude);
-    expect(resolveRequestUrl(claude), 'https://api.cn.example.invalid/v1/messages');
+    expect(resolveRequestUrl(claude), 'https://x6.huibuluo.com/v1/messages');
 
     final gpt = cfg.forModelProtocol('gpt-6-sol');
     expect(gpt.providerType, ProviderKind.openai);
     expect(gpt.useResponseApi, isTrue);
-    expect(resolveRequestUrl(gpt), 'https://api.cn.example.invalid/v1/responses');
+    expect(resolveRequestUrl(gpt), 'https://x6.huibuluo.com/v1/responses');
 
     final glm = cfg.forModelProtocol('glm-5.3');
     expect(glm.useResponseApi, isFalse);
-    expect(resolveRequestUrl(glm), 'https://api.cn.example.invalid/v1/chat/completions');
+    expect(resolveRequestUrl(glm), 'https://x6.huibuluo.com/v1/chat/completions');
   });
 
-  test('global line uses its own origin', () {
+  test('bootstrap base_url is kept verbatim, including a staging host', () {
     final cfg = x6BuildProviderConfig(
-      line: x6LineGlobal,
       apiKey: 'k',
+      baseUrl: 'https://test.huibuluo.com/v1',
       catalog: catalog,
       rules: null,
     );
     expect(
       resolveRequestUrl(cfg.forModelProtocol('claude-sonnet-5-5')),
-      'https://api.global.example.invalid/v1/messages',
+      'https://test.huibuluo.com/v1/messages',
     );
   });
 

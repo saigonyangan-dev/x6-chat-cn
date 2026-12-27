@@ -9,7 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 class _Native implements OAuthCallback {
   @override
-  final redirectUri = Uri.parse('ai.x6.chat://mcp-oauth-callback/authorize');
+  final redirectUri = Uri.parse('ai.x6.chat.cn://mcp-oauth-callback/authorize');
   late Future<Uri> Function(Uri) open;
 
   @override
@@ -55,7 +55,7 @@ void main() {
           );
           expect(r.statusCode, HttpStatus.ok);
           final body = await r.transform(const SystemEncoding().decoder).join();
-          expect(body, contains('ai.x6.chat://mcp-oauth-callback/authorize'));
+          expect(body, contains('ai.x6.chat.cn://mcp-oauth-callback/authorize'));
           expect(body, isNot(contains('c1')));
         });
         return true;

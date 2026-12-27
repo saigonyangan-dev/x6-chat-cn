@@ -40,11 +40,11 @@ android {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         // X6 Chat: own application id (Kotlin namespace stays com.psyche.kelivo
         // to keep upstream merges small); X6_BUILD=false gives back Kelivo's.
-        applicationId = if (x6Build) "ai.x6.chat" else "com.psyche.kelivo"
+        applicationId = if (x6Build) "ai.x6.chat.cn" else "com.psyche.kelivo"
         manifestPlaceholders["appLabel"] = if (x6Build) "X6 Chat" else "Kelivo"
-        // OAuth completion callback scheme: X6 Chat must not claim Kelivo's
-        // psyche.kelivo:// (both apps can be installed side by side).
-        val oauthScheme = if (x6Build) "ai.x6.chat" else "psyche.kelivo"
+        // Custom URI scheme: domestic X6 Chat must not claim international
+        // ai.x6.chat:// or Kelivo's psyche.kelivo:// (all three can coexist).
+        val oauthScheme = if (x6Build) "ai.x6.chat.cn" else "psyche.kelivo"
         manifestPlaceholders["oauthScheme"] = oauthScheme
         buildConfigField("String", "OAUTH_CALLBACK_SCHEME", "\"$oauthScheme\"")
         buildConfigField("String", "APP_DISPLAY_NAME", if (x6Build) "\"X6 Chat\"" else "\"Kelivo\"")
